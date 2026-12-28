@@ -105,8 +105,9 @@ dependencies {
     compileOnlyPlugin("io.lumine:Mythic-Dist:5.2.0")
     // Nexo
     compileOnlyPlugin("com.nexomc:nexo:1.1.0")
-    // NuVotifier
-    compileOnlyPlugin("com.vexsoftware:NuVotifier:2.7.3")
+    // NuVotifier (repo.leonardobishop.com removed; JitPack hosts nuvotifier-api & nuvotifier-bukkit)
+    compileOnlyPlugin("com.github.NuVotifier.NuVotifier:nuvotifier-api:2.7.2")
+    compileOnlyPlugin("com.github.NuVotifier.NuVotifier:nuvotifier-bukkit:2.7.2")
     // Oraxen
     compileOnlyPlugin("io.th0rgal:oraxen:1.175.0")
     // PlaceholderAPI

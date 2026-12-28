@@ -182,11 +182,16 @@ public class NormalQuestController implements QuestController {
             return QuestStartResult.QUEST_LOCKED;
         }
 
-        final Player player = Bukkit.getPlayer(qPlayer.getPlayerUUID());
+        Player player = null;
+        boolean playerResolved = false;
         final String questPermission = quest.getPermission();
 
-        if (questPermission != null && (player == null || !player.hasPermission(questPermission))) {
-            return QuestStartResult.QUEST_NO_PERMISSION;
+        if (questPermission != null) {
+            player = Bukkit.getPlayer(qPlayer.getPlayerUUID());
+            playerResolved = true;
+            if (player == null || !player.hasPermission(questPermission)) {
+                return QuestStartResult.QUEST_NO_PERMISSION;
+            }
         }
 
         final String categoryId = quest.getCategoryId();
@@ -197,8 +202,14 @@ public class NormalQuestController implements QuestController {
             if (category != null) {
                 final String categoryPermission = category.getPermission();
 
-                if (categoryPermission != null && (player == null || !player.hasPermission(categoryPermission))) {
-                    return QuestStartResult.NO_PERMISSION_FOR_CATEGORY;
+                if (categoryPermission != null) {
+                    if (!playerResolved) {
+                        player = Bukkit.getPlayer(qPlayer.getPlayerUUID());
+                        playerResolved = true;
+                    }
+                    if (player == null || !player.hasPermission(categoryPermission)) {
+                        return QuestStartResult.NO_PERMISSION_FOR_CATEGORY;
+                    }
                 }
             }
         }
@@ -219,6 +230,9 @@ public class NormalQuestController implements QuestController {
                 }
             }
 
+            if (!playerResolved) {
+                player = Bukkit.getPlayer(qPlayer.getPlayerUUID());
+            }
             if (questLimitCount >= this.config.getQuestLimit(player)) {
                 return QuestStartResult.QUEST_LIMIT_REACHED;
             }

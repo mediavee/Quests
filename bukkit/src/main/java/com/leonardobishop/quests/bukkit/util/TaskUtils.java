@@ -266,17 +266,44 @@ public class TaskUtils {
     }
 
     public static List<PendingTask> getApplicableTasks(Player player, QPlayer qPlayer, TaskType type, TaskConstraintSet constraintSet) {
-        List<PendingTask> tasks = new ArrayList<>();
+        return getApplicableTasks(player, qPlayer, type, type.getRegisteredQuests(), constraintSet);
+    }
 
-        for (Quest quest : type.getRegisteredQuests()) {
+    public static List<PendingTask> getApplicableTasks(Player player, QPlayer qPlayer, TaskType type, Collection<Quest> quests, TaskConstraintSet constraintSet) {
+        if (quests.isEmpty()) {
+            return List.of();
+        }
+
+        List<PendingTask> tasks = new ArrayList<>();
+        boolean checkWorld = constraintSet.contains(TaskConstraint.WORLD);
+        String worldName = checkWorld ? player.getWorld().getName() : null;
+
+        for (Quest quest : quests) {
+            List<Task> tasksOfType = quest.getTasksOfType(type.getType());
+            if (tasksOfType.isEmpty()) {
+                continue;
+            }
+
+            // Check world constraints before hasStartedQuest to avoid requirements/permission lookups for other worlds
+            if (checkWorld) {
+                boolean anyWorldMatches = false;
+                for (Task task : tasksOfType) {
+                    if (TaskUtils.validateWorld(worldName, task)) {
+                        anyWorldMatches = true;
+                        break;
+                    }
+                }
+                if (!anyWorldMatches) {
+                    continue;
+                }
+            }
+
             if (qPlayer.hasStartedQuest(quest)) {
                 QuestProgress questProgress = qPlayer.getQuestProgressFile().getQuestProgress(quest);
 
-                for (Task task : quest.getTasksOfType(type.getType())) {
-                    if (constraintSet.contains(TaskConstraint.WORLD)) {
-                        if (!TaskUtils.validateWorld(player, task)) {
-                            continue;
-                        }
+                for (Task task : tasksOfType) {
+                    if (checkWorld && !TaskUtils.validateWorld(worldName, task)) {
+                        continue;
                     }
 
                     TaskProgress taskProgress = questProgress.getTaskProgress(task.getId());
