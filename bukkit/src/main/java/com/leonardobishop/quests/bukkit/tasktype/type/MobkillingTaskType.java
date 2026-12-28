@@ -40,6 +40,7 @@ public final class MobkillingTaskType extends BukkitTaskType {
     private volatile EntityQuestIndex questIndex;
 
     private record EntityQuestIndex(
+            int registeredCount,
             Map<EntityType, List<Quest>> questsByEntityType,
             List<Quest> wildcardQuests
     ) { }
@@ -73,6 +74,7 @@ public final class MobkillingTaskType extends BukkitTaskType {
     @Override
     public void onReady() {
         fixedQuestItemCache.clear();
+        this.questIndex = null;
         rebuildQuestIndex();
     }
 
@@ -86,22 +88,22 @@ public final class MobkillingTaskType extends BukkitTaskType {
             boolean wildcard = false;
             Set<EntityType> types = EnumSet.noneOf(EntityType.class);
 
-            for (Task task : quest.getTasksOfType(getType())) {
-                List<String> checkMobs = TaskUtils.getConfigStringList(
-                        task, task.getConfigValues().containsKey("mob") ? "mob" : "mobs");
+            try {
+                for (Task task : quest.getTasksOfType(getType())) {
+                    List<String> checkMobs = TaskUtils.getConfigStringList(
+                            task, task.getConfigValues().containsKey("mob") ? "mob" : "mobs");
 
-                if (checkMobs == null) {
-                    wildcard = true;
-                } else if (!checkMobs.isEmpty()) {
-                    for (String mobName : checkMobs) {
-                        try {
+                    if (checkMobs == null) {
+                        wildcard = true;
+                    } else if (!checkMobs.isEmpty()) {
+                        for (String mobName : checkMobs) {
                             types.add(EntityType.valueOf(mobName));
-                        } catch (IllegalArgumentException ex) {
-                            // Preserve original runtime handling for misconfigured entity names
-                            wildcard = true;
                         }
                     }
                 }
+            } catch (RuntimeException ex) {
+                // Preserve original runtime handling for misconfigured entity names or malformed YAML entries
+                wildcard = true;
             }
 
             if (wildcard) {
@@ -134,13 +136,14 @@ public final class MobkillingTaskType extends BukkitTaskType {
             }
         }
 
-        this.questIndex = new EntityQuestIndex(newByType, List.copyOf(newWildcard));
+        this.questIndex = new EntityQuestIndex(registered.size(), newByType, List.copyOf(newWildcard));
     }
 
     private Collection<Quest> getCandidateQuests(EntityType entityType) {
         EntityQuestIndex idx = this.questIndex;
-        if (idx == null) {
-            return getRegisteredQuests();
+        List<Quest> registered = getRegisteredQuests();
+        if (idx == null || idx.registeredCount != registered.size()) {
+            return registered;
         }
         return idx.questsByEntityType.getOrDefault(entityType, idx.wildcardQuests);
     }

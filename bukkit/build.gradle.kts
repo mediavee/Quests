@@ -35,8 +35,6 @@ repositories {
     maven("https://mvn.lumine.io/repository/maven-public/")
     // Nexo
     maven("https://repo.nexomc.com/releases")
-    // NuVotifier
-    maven("https://repo.leonardobishop.com/releases/")
     // Oraxen
     maven("https://repo.oraxen.com/releases")
     // PlaceholderAPI

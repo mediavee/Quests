@@ -39,6 +39,7 @@ public final class MiningTaskType extends BukkitTaskType {
     private volatile BlockQuestIndex questIndex;
 
     private record BlockQuestIndex(
+            int registeredCount,
             Map<Material, List<Quest>> questsByMaterial,
             List<Quest> wildcardQuests,
             Map<Material, List<Quest>> reverseQuestsByMaterial,
@@ -66,6 +67,7 @@ public final class MiningTaskType extends BukkitTaskType {
     @Override
     public void onReady() {
         fixedQuestItemCache.clear();
+        this.questIndex = null;
         rebuildQuestIndexes();
     }
 
@@ -85,28 +87,34 @@ public final class MiningTaskType extends BukkitTaskType {
             boolean wildcardRev = false;
             Set<Material> matsRev = EnumSet.noneOf(Material.class);
 
-            for (Task task : quest.getTasksOfType(getType())) {
-                boolean reverse = TaskUtils.getConfigBoolean(task, "reverse-if-placed");
-                List<String> checkBlocks = TaskUtils.getConfigStringList(
-                        task, task.getConfigValues().containsKey("block") ? "block" : "blocks");
+            try {
+                for (Task task : quest.getTasksOfType(getType())) {
+                    boolean reverse = TaskUtils.getConfigBoolean(task, "reverse-if-placed");
+                    List<String> checkBlocks = TaskUtils.getConfigStringList(
+                            task, task.getConfigValues().containsKey("block") ? "block" : "blocks");
 
-                if (checkBlocks == null) {
-                    wildcardAll = true;
-                    if (reverse) {
-                        wildcardRev = true;
-                    }
-                } else if (!checkBlocks.isEmpty()) {
-                    for (String materialName : checkBlocks) {
-                        String[] parts = materialName.split(":", 2);
-                        Material material = Material.getMaterial(parts[0]);
-                        if (material != null) {
-                            matsAll.add(material);
-                            if (reverse) {
-                                matsRev.add(material);
+                    if (checkBlocks == null) {
+                        wildcardAll = true;
+                        if (reverse) {
+                            wildcardRev = true;
+                        }
+                    } else if (!checkBlocks.isEmpty()) {
+                        for (String materialName : checkBlocks) {
+                            String[] parts = materialName.split(":", 2);
+                            Material material = Material.getMaterial(parts[0]);
+                            if (material != null) {
+                                matsAll.add(material);
+                                if (reverse) {
+                                    matsRev.add(material);
+                                }
                             }
                         }
                     }
                 }
+            } catch (RuntimeException ex) {
+                // Isolate malformed task config (e.g. non-string/null YAML entries) so one bad quest never breaks the index
+                wildcardAll = true;
+                wildcardRev = true;
             }
 
             if (wildcardAll) {
@@ -168,6 +176,7 @@ public final class MiningTaskType extends BukkitTaskType {
         }
 
         this.questIndex = new BlockQuestIndex(
+                registered.size(),
                 newByMat,
                 List.copyOf(newWildcard),
                 newRevByMat,
@@ -178,16 +187,18 @@ public final class MiningTaskType extends BukkitTaskType {
 
     private Collection<Quest> getCandidateQuests(Material material) {
         BlockQuestIndex idx = this.questIndex;
-        if (idx == null) {
-            return getRegisteredQuests();
+        List<Quest> registered = getRegisteredQuests();
+        if (idx == null || idx.registeredCount != registered.size()) {
+            return registered;
         }
         return idx.questsByMaterial.getOrDefault(material, idx.wildcardQuests);
     }
 
     private Collection<Quest> getReverseCandidateQuests(Material material) {
         BlockQuestIndex idx = this.questIndex;
-        if (idx == null) {
-            return getRegisteredQuests();
+        List<Quest> registered = getRegisteredQuests();
+        if (idx == null || idx.registeredCount != registered.size()) {
+            return registered;
         }
         if (!idx.hasReverseQuests) {
             return List.of();
