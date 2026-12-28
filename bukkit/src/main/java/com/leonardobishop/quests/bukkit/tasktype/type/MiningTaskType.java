@@ -13,6 +13,7 @@ import com.leonardobishop.quests.common.player.QPlayer;
 import com.leonardobishop.quests.common.player.questprogressfile.TaskProgress;
 import com.leonardobishop.quests.common.quest.Quest;
 import com.leonardobishop.quests.common.quest.Task;
+import org.bukkit.Material;
 import org.bukkit.block.Block;
 import org.bukkit.enchantments.Enchantment;
 import org.bukkit.entity.Player;
@@ -22,10 +23,29 @@ import org.bukkit.event.block.BlockBreakEvent;
 import org.bukkit.event.block.BlockPlaceEvent;
 import org.bukkit.inventory.ItemStack;
 
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.EnumMap;
+import java.util.EnumSet;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
 public final class MiningTaskType extends BukkitTaskType {
 
     private final BukkitQuestsPlugin plugin;
     private final Table<String, String, QuestItem> fixedQuestItemCache = HashBasedTable.create();
+    private volatile BlockQuestIndex questIndex;
+
+    private record BlockQuestIndex(
+            int registeredCount,
+            Map<Material, List<Quest>> questsByMaterial,
+            List<Quest> wildcardQuests,
+            Map<Material, List<Quest>> reverseQuestsByMaterial,
+            List<Quest> reverseWildcardQuests,
+            boolean hasReverseQuests
+    ) { }
 
     public MiningTaskType(BukkitQuestsPlugin plugin) {
         super("blockbreak", TaskUtils.TASK_ATTRIBUTION_STRING, "Break a set amount of a block.", "blockbreakcertain");
@@ -47,6 +67,143 @@ public final class MiningTaskType extends BukkitTaskType {
     @Override
     public void onReady() {
         fixedQuestItemCache.clear();
+        this.questIndex = null;
+        rebuildQuestIndexes();
+    }
+
+    private void rebuildQuestIndexes() {
+        List<Quest> registered = getRegisteredQuests();
+        Map<Quest, Set<Material>> allMatsPerQuest = new HashMap<>(registered.size());
+        Set<Quest> allWildcardSet = new java.util.HashSet<>();
+        Set<Material> seenAllMats = EnumSet.noneOf(Material.class);
+
+        Map<Quest, Set<Material>> revMatsPerQuest = new HashMap<>();
+        Set<Quest> revWildcardSet = new java.util.HashSet<>();
+        Set<Material> seenRevMats = EnumSet.noneOf(Material.class);
+
+        for (Quest quest : registered) {
+            boolean wildcardAll = false;
+            Set<Material> matsAll = EnumSet.noneOf(Material.class);
+            boolean wildcardRev = false;
+            Set<Material> matsRev = EnumSet.noneOf(Material.class);
+
+            try {
+                for (Task task : quest.getTasksOfType(getType())) {
+                    boolean reverse = TaskUtils.getConfigBoolean(task, "reverse-if-placed");
+                    List<String> checkBlocks = TaskUtils.getConfigStringList(
+                            task, task.getConfigValues().containsKey("block") ? "block" : "blocks");
+
+                    if (checkBlocks == null) {
+                        wildcardAll = true;
+                        if (reverse) {
+                            wildcardRev = true;
+                        }
+                    } else if (!checkBlocks.isEmpty()) {
+                        for (String materialName : checkBlocks) {
+                            String[] parts = materialName.split(":", 2);
+                            Material material = Material.getMaterial(parts[0]);
+                            if (material != null) {
+                                matsAll.add(material);
+                                if (reverse) {
+                                    matsRev.add(material);
+                                }
+                            }
+                        }
+                    }
+                }
+            } catch (RuntimeException ex) {
+                // Isolate malformed task config (e.g. non-string/null YAML entries) so one bad quest never breaks the index
+                wildcardAll = true;
+                wildcardRev = true;
+            }
+
+            if (wildcardAll) {
+                allWildcardSet.add(quest);
+            } else if (!matsAll.isEmpty()) {
+                allMatsPerQuest.put(quest, matsAll);
+                seenAllMats.addAll(matsAll);
+            }
+
+            if (wildcardRev) {
+                revWildcardSet.add(quest);
+            } else if (!matsRev.isEmpty()) {
+                revMatsPerQuest.put(quest, matsRev);
+                seenRevMats.addAll(matsRev);
+            }
+        }
+
+        List<Quest> newWildcard = new ArrayList<>();
+        EnumMap<Material, List<Quest>> newByMat = new EnumMap<>(Material.class);
+        for (Material mat : seenAllMats) {
+            newByMat.put(mat, new ArrayList<>());
+        }
+
+        List<Quest> newRevWildcard = new ArrayList<>();
+        EnumMap<Material, List<Quest>> newRevByMat = new EnumMap<>(Material.class);
+        for (Material mat : seenRevMats) {
+            newRevByMat.put(mat, new ArrayList<>());
+        }
+
+        // Preserve original registration order in every bucket
+        for (Quest quest : registered) {
+            if (allWildcardSet.contains(quest)) {
+                newWildcard.add(quest);
+                for (List<Quest> bucket : newByMat.values()) {
+                    bucket.add(quest);
+                }
+            } else {
+                Set<Material> mats = allMatsPerQuest.get(quest);
+                if (mats != null) {
+                    for (Material mat : mats) {
+                        newByMat.get(mat).add(quest);
+                    }
+                }
+            }
+
+            if (revWildcardSet.contains(quest)) {
+                newRevWildcard.add(quest);
+                for (List<Quest> bucket : newRevByMat.values()) {
+                    bucket.add(quest);
+                }
+            } else {
+                Set<Material> mats = revMatsPerQuest.get(quest);
+                if (mats != null) {
+                    for (Material mat : mats) {
+                        newRevByMat.get(mat).add(quest);
+                    }
+                }
+            }
+        }
+
+        this.questIndex = new BlockQuestIndex(
+                registered.size(),
+                newByMat,
+                List.copyOf(newWildcard),
+                newRevByMat,
+                List.copyOf(newRevWildcard),
+                !newRevWildcard.isEmpty() || !newRevByMat.isEmpty()
+        );
+    }
+
+    private Collection<Quest> getCandidateQuests(Material material) {
+        BlockQuestIndex idx = this.questIndex;
+        List<Quest> registered = getRegisteredQuests();
+        if (idx == null || idx.registeredCount != registered.size()) {
+            return registered;
+        }
+        return idx.questsByMaterial.getOrDefault(material, idx.wildcardQuests);
+    }
+
+    private Collection<Quest> getReverseCandidateQuests(Material material) {
+        BlockQuestIndex idx = this.questIndex;
+        List<Quest> registered = getRegisteredQuests();
+        if (idx == null || idx.registeredCount != registered.size()) {
+            return registered;
+        }
+        if (!idx.hasReverseQuests) {
+            return List.of();
+        }
+        return idx.reverseQuestsByMaterial.getOrDefault(material, idx.reverseWildcardQuests);
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
@@ -62,10 +219,15 @@ public final class MiningTaskType extends BukkitTaskType {
         }
 
         Block block = event.getBlock();
+        Collection<Quest> candidates = getCandidateQuests(block.getType());
+        if (candidates.isEmpty()) {
+            return;
+        }
+
         ItemStack item = plugin.getVersionSpecificHandler().getItemInMainHand(player);
         boolean silkTouchPresent = item != null && item.getEnchantmentLevel(Enchantment.SILK_TOUCH) > 0;
 
-        for (TaskUtils.PendingTask pendingTask : TaskUtils.getApplicableTasks(player, qPlayer, this, TaskConstraintSet.ALL)) {
+        for (TaskUtils.PendingTask pendingTask : TaskUtils.getApplicableTasks(player, qPlayer, this, candidates, TaskConstraintSet.ALL)) {
             Quest quest = pendingTask.quest();
             Task task = pendingTask.task();
             TaskProgress taskProgress = pendingTask.taskProgress();
@@ -178,6 +340,12 @@ public final class MiningTaskType extends BukkitTaskType {
     // subtract if enabled
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onBlockPlace(BlockPlaceEvent event) {
+        Block block = event.getBlock();
+        Collection<Quest> candidates = getReverseCandidateQuests(block.getType());
+        if (candidates.isEmpty()) {
+            return;
+        }
+
         Player player = event.getPlayer();
         if (player.hasMetadata("NPC")) {
             return;
@@ -188,9 +356,7 @@ public final class MiningTaskType extends BukkitTaskType {
             return;
         }
 
-        Block block = event.getBlock();
-
-        for (TaskUtils.PendingTask pendingTask : TaskUtils.getApplicableTasks(player, qPlayer, this, TaskConstraintSet.ALL)) {
+        for (TaskUtils.PendingTask pendingTask : TaskUtils.getApplicableTasks(player, qPlayer, this, candidates, TaskConstraintSet.ALL)) {
             Quest quest = pendingTask.quest();
             Task task = pendingTask.task();
             TaskProgress taskProgress = pendingTask.taskProgress();

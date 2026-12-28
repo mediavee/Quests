@@ -13,6 +13,7 @@ import com.leonardobishop.quests.common.quest.Quest;
 import com.leonardobishop.quests.common.quest.Task;
 import org.bukkit.entity.Animals;
 import org.bukkit.entity.Entity;
+import org.bukkit.entity.EntityType;
 import org.bukkit.entity.LivingEntity;
 import org.bukkit.entity.Monster;
 import org.bukkit.entity.Player;
@@ -22,10 +23,27 @@ import org.bukkit.event.Listener;
 import org.bukkit.event.entity.EntityDeathEvent;
 import org.bukkit.inventory.ItemStack;
 
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.EnumMap;
+import java.util.EnumSet;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
 public final class MobkillingTaskType extends BukkitTaskType {
 
     private final BukkitQuestsPlugin plugin;
     private final Table<String, String, QuestItem> fixedQuestItemCache = HashBasedTable.create();
+    private volatile EntityQuestIndex questIndex;
+
+    private record EntityQuestIndex(
+            int registeredCount,
+            Map<EntityType, List<Quest>> questsByEntityType,
+            List<Quest> wildcardQuests
+    ) { }
 
     public MobkillingTaskType(BukkitQuestsPlugin plugin) {
         super("mobkilling", TaskUtils.TASK_ATTRIBUTION_STRING, "Kill a set amount of a entity type.", "mobkillingcertain");
@@ -56,6 +74,78 @@ public final class MobkillingTaskType extends BukkitTaskType {
     @Override
     public void onReady() {
         fixedQuestItemCache.clear();
+        this.questIndex = null;
+        rebuildQuestIndex();
+    }
+
+    private void rebuildQuestIndex() {
+        List<Quest> registered = getRegisteredQuests();
+        Map<Quest, Set<EntityType>> typesPerQuest = new HashMap<>(registered.size());
+        Set<Quest> wildcardSet = new HashSet<>();
+        Set<EntityType> seenTypes = EnumSet.noneOf(EntityType.class);
+
+        for (Quest quest : registered) {
+            boolean wildcard = false;
+            Set<EntityType> types = EnumSet.noneOf(EntityType.class);
+
+            try {
+                for (Task task : quest.getTasksOfType(getType())) {
+                    List<String> checkMobs = TaskUtils.getConfigStringList(
+                            task, task.getConfigValues().containsKey("mob") ? "mob" : "mobs");
+
+                    if (checkMobs == null) {
+                        wildcard = true;
+                    } else if (!checkMobs.isEmpty()) {
+                        for (String mobName : checkMobs) {
+                            types.add(EntityType.valueOf(mobName));
+                        }
+                    }
+                }
+            } catch (RuntimeException ex) {
+                // Preserve original runtime handling for misconfigured entity names or malformed YAML entries
+                wildcard = true;
+            }
+
+            if (wildcard) {
+                wildcardSet.add(quest);
+            } else if (!types.isEmpty()) {
+                typesPerQuest.put(quest, types);
+                seenTypes.addAll(types);
+            }
+        }
+
+        List<Quest> newWildcard = new ArrayList<>();
+        EnumMap<EntityType, List<Quest>> newByType = new EnumMap<>(EntityType.class);
+        for (EntityType type : seenTypes) {
+            newByType.put(type, new ArrayList<>());
+        }
+
+        for (Quest quest : registered) {
+            if (wildcardSet.contains(quest)) {
+                newWildcard.add(quest);
+                for (List<Quest> bucket : newByType.values()) {
+                    bucket.add(quest);
+                }
+            } else {
+                Set<EntityType> types = typesPerQuest.get(quest);
+                if (types != null) {
+                    for (EntityType type : types) {
+                        newByType.get(type).add(quest);
+                    }
+                }
+            }
+        }
+
+        this.questIndex = new EntityQuestIndex(registered.size(), newByType, List.copyOf(newWildcard));
+    }
+
+    private Collection<Quest> getCandidateQuests(EntityType entityType) {
+        EntityQuestIndex idx = this.questIndex;
+        List<Quest> registered = getRegisteredQuests();
+        if (idx == null || idx.registeredCount != registered.size()) {
+            return registered;
+        }
+        return idx.questsByEntityType.getOrDefault(entityType, idx.wildcardQuests);
     }
 
     private final class EntityDeathListener implements Listener {
@@ -101,10 +191,15 @@ public final class MobkillingTaskType extends BukkitTaskType {
             return;
         }
 
+        Collection<Quest> candidates = getCandidateQuests(entity.getType());
+        if (candidates.isEmpty()) {
+            return;
+        }
+
         //noinspection deprecation
         String customName = entity.getCustomName();
 
-        for (TaskUtils.PendingTask pendingTask : TaskUtils.getApplicableTasks(player, qPlayer, this, TaskConstraintSet.ALL)) {
+        for (TaskUtils.PendingTask pendingTask : TaskUtils.getApplicableTasks(player, qPlayer, this, candidates, TaskConstraintSet.ALL)) {
             Quest quest = pendingTask.quest();
             Task task = pendingTask.task();
             TaskProgress taskProgress = pendingTask.taskProgress();
